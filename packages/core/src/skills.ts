@@ -89,7 +89,7 @@ function discoverSkillsInDir(dir: string): Skill[] {
   return skills;
 }
 
-function parseStandaloneSkill(filePath: string, location: SkillLocation = 'project'): Skill | null {
+export function parseStandaloneSkill(filePath: string, location: SkillLocation = 'project'): Skill | null {
   if (!existsSync(filePath)) {
     return null;
   }

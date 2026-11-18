@@ -2,10 +2,13 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as fs from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { computeSkillChecksum, findSkill, getProvider, loadSkillMetadata } from '@skillkit/core';
 import type { AgentType } from '@skillkit/core';
 import { InstallCommand } from '../commands/install.js';
+import { UpdateCommand } from '../commands/update.js';
 import type { InstallResult } from '../onboarding/index.js';
-import { saveSkillMetadata } from '../helpers.js';
+import { spinner } from '../onboarding/index.js';
+import { getSearchDirs, saveSkillMetadata } from '../helpers.js';
 
 const characterization = vi.hoisted(() => ({
   installRoot: '',
@@ -27,7 +30,10 @@ vi.mock('node:child_process', async (importOriginal) => {
 
 vi.mock('node:fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs')>();
-  return { ...actual, cpSync: vi.fn(actual.cpSync), symlinkSync: vi.fn(actual.symlinkSync) };
+  return {
+    ...actual, cpSync: vi.fn(actual.cpSync), symlinkSync: vi.fn(actual.symlinkSync),
+    copyFileSync: vi.fn(actual.copyFileSync), renameSync: vi.fn(actual.renameSync),
+  };
 });
 
 vi.mock('../helpers.js', async (importOriginal) => {
@@ -35,13 +41,14 @@ vi.mock('../helpers.js', async (importOriginal) => {
   return {
     ...actual,
     getInstallDir: vi.fn((_global: boolean, agent: string) => join(characterization.installRoot, agent)),
+    getSearchDirs: vi.fn(actual.getSearchDirs),
     saveSkillMetadata: vi.fn(actual.saveSkillMetadata),
   };
 });
 
 vi.mock('../onboarding/index.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../onboarding/index.js')>();
-  return { ...actual, error: characterization.error, warn: characterization.warn };
+  return { ...actual, error: characterization.error, warn: characterization.warn, spinner: vi.fn(actual.spinner) };
 });
 
 interface CharacterizationSkill {
@@ -376,6 +383,250 @@ describe('CLI Commands', () => {
       } else {
         expect(progress.stop).toHaveBeenCalledWith(`Installed dependencies for ${skill.name}`);
       }
+    });
+  });
+
+  describe('standalone update controlled filesystem failures (not CLI E2E)', () => {
+    let fixtureRoot: string;
+    let installedDirectory: string;
+    let installedFile: string;
+    let sourceFile: string;
+    let metadataFile: string;
+    let command: UpdateCommand;
+    let entriesBefore: string[];
+    let metadataBefore: string;
+    let exitCode: number | undefined;
+    const original = '---\nname: standalone-skill\ndescription: Installed skill\n---\n\nOriginal content.\n';
+    const updated = '---\nname: standalone-skill\ndescription: Updated skill\n---\n\nUpdated content.\n';
+    const progress = { start: vi.fn(), stop: vi.fn(), message: vi.fn() };
+
+    beforeEach(async () => {
+      const actualFs = await vi.importActual<typeof import('node:fs')>('node:fs');
+      const actualHelpers = await vi.importActual<typeof import('../helpers.js')>('../helpers.js');
+      vi.mocked(fs.copyFileSync).mockReset().mockImplementation(actualFs.copyFileSync);
+      vi.mocked(fs.renameSync).mockReset().mockImplementation(actualFs.renameSync);
+      vi.mocked(saveSkillMetadata).mockReset().mockImplementation(actualHelpers.saveSkillMetadata);
+      characterization.addSkillToLock.mockReset();
+      progress.start.mockReset();
+      progress.stop.mockReset();
+      progress.message.mockReset();
+      vi.mocked(spinner).mockReturnValue(progress);
+      vi.spyOn(console, 'log').mockImplementation(() => {});
+      fixtureRoot = fs.mkdtempSync(join(tmpdir(), 'skillkit-update-failure-'));
+      installedDirectory = join(fixtureRoot, 'installed');
+      const cloneDirectory = join(fixtureRoot, 'clone');
+      fs.mkdirSync(installedDirectory);
+      fs.mkdirSync(cloneDirectory);
+      installedFile = join(installedDirectory, 'standalone-skill.md');
+      sourceFile = join(cloneDirectory, 'source.md');
+      metadataFile = join(installedDirectory, '.standalone-skill.skillkit.json');
+      fs.writeFileSync(installedFile, original);
+      fs.writeFileSync(sourceFile, updated);
+      fs.writeFileSync(join(installedDirectory, 'unrelated.tmp'), 'Keep unrelated sibling.\n');
+      saveSkillMetadata(installedFile, {
+        name: 'standalone-skill', source: 'round-trip/update-failure', sourceType: 'github',
+        subpath: 'source.md', installedAt: '2026-01-01T00:00:00.000Z', enabled: true,
+        checksum: computeSkillChecksum(installedFile),
+      });
+      metadataBefore = fs.readFileSync(metadataFile, 'utf8');
+      entriesBefore = fs.readdirSync(installedDirectory).sort();
+      vi.mocked(saveSkillMetadata).mockClear();
+      vi.mocked(getSearchDirs).mockReturnValue([installedDirectory]);
+      vi.spyOn(getProvider('github')!, 'clone').mockResolvedValue({
+        success: true, path: cloneDirectory, tempRoot: cloneDirectory,
+      });
+      command = new UpdateCommand();
+      command.skills = ['standalone-skill'];
+      command.force = true;
+      command.json = false;
+      exitCode = undefined;
+    });
+
+    function installedContent(): string | null {
+      return fs.existsSync(installedFile) ? fs.readFileSync(installedFile, 'utf8') : null;
+    }
+
+    afterEach(() => {
+      const proofDirectory = process.env.SKILLKIT_CHARACTERIZATION_PROOF_DIR;
+      if (proofDirectory) {
+        const testName = expect.getState().currentTestName as string;
+        fs.mkdirSync(proofDirectory, { recursive: true });
+        fs.writeFileSync(join(proofDirectory, `${testName.replace(/[^a-zA-Z0-9-]/g, '_')}.json`), JSON.stringify({
+          testName, evidenceType: 'controlled filesystem fault injection, not CLI E2E', exitCode,
+          installedContent: installedContent(), metadataBefore, metadataAfter: fs.readFileSync(metadataFile, 'utf8'),
+          entriesBefore, entriesAfter: fs.readdirSync(installedDirectory).sort(),
+          lockWrites: characterization.addSkillToLock.mock.calls,
+          console: vi.mocked(console.log).mock.calls, progress: progress.stop.mock.calls,
+        }, null, 2));
+      }
+      vi.restoreAllMocks();
+      fs.rmSync(fixtureRoot, { recursive: true, force: true });
+    });
+
+    it.each(['copy', 'rename'])('retains original content and metadata when standalone %s fails', async (operation) => {
+      if (operation === 'copy') {
+        vi.mocked(fs.copyFileSync).mockImplementationOnce((_source, destination) => {
+          fs.writeFileSync(destination, 'Partial copy.\n');
+          throw Object.assign(new Error('Controlled copy failure: ENOSPC'), { code: 'ENOSPC' });
+        });
+      } else {
+        vi.mocked(fs.renameSync).mockImplementationOnce(() => {
+          throw Object.assign(new Error('Controlled rename failure: EACCES'), { code: 'EACCES' });
+        });
+      }
+      exitCode = await command.execute();
+      expect.soft(exitCode).toBe(1);
+      expect.soft(installedContent()).toBe(original);
+      expect.soft(fs.readFileSync(metadataFile, 'utf8')).toBe(metadataBefore);
+      expect.soft(fs.readdirSync(installedDirectory).sort()).toEqual(entriesBefore);
+      expect.soft(saveSkillMetadata).not.toHaveBeenCalled();
+      expect.soft(characterization.addSkillToLock).not.toHaveBeenCalled();
+      expect.soft(console.log).toHaveBeenCalledWith(expect.stringContaining(`Controlled ${operation} failure`));
+      expect(findSkill('standalone-skill', [installedDirectory])).not.toBeNull();
+    });
+
+    it.each(['traversal', 'top-level symlink', 'missing frontmatter', 'malformed frontmatter'])(
+      'rejects standalone %s before replacing installed content or metadata', async (change) => {
+        const outsidePath = join(fixtureRoot, 'outside.md');
+        fs.writeFileSync(outsidePath, updated);
+        const escapesClone = ['traversal', 'top-level symlink'].includes(change);
+        if (change === 'traversal') {
+          const metadata = loadSkillMetadata(installedFile)!;
+          metadata.subpath = '../outside.md';
+          saveSkillMetadata(installedFile, metadata);
+        } else if (change === 'top-level symlink') {
+          fs.rmSync(sourceFile);
+          fs.symlinkSync(outsidePath, sourceFile);
+        } else if (change === 'missing frontmatter') {
+          fs.writeFileSync(sourceFile, '# Plain Markdown\n');
+        } else {
+          fs.writeFileSync(sourceFile, '---\nname: [broken\n---\nBody\n');
+        }
+        metadataBefore = fs.readFileSync(metadataFile, 'utf8');
+        vi.mocked(saveSkillMetadata).mockClear();
+        exitCode = await command.execute();
+        expect.soft(exitCode).toBe(escapesClone ? 1 : 0);
+        expect.soft(installedContent()).toBe(original);
+        expect.soft(fs.readFileSync(metadataFile, 'utf8')).toBe(metadataBefore);
+        expect.soft(fs.readdirSync(installedDirectory).sort()).toEqual(entriesBefore);
+        expect.soft(saveSkillMetadata).not.toHaveBeenCalled();
+        expect.soft(characterization.addSkillToLock).not.toHaveBeenCalled();
+        expect.soft(progress.stop.mock.calls.join(' ') + vi.mocked(console.log).mock.calls.join(' ')).toContain(
+          escapesClone ? 'outside clone' : 'source',
+        );
+        expect(findSkill('standalone-skill', [installedDirectory])).not.toBeNull();
+      },
+    );
+
+    it('skips unchanged standalone content reached through an in-clone symlink to a text file', async () => {
+      fs.writeFileSync(join(fixtureRoot, 'clone', 'content.txt'), original);
+      fs.rmSync(sourceFile);
+      fs.symlinkSync('content.txt', sourceFile);
+      vi.spyOn(getProvider('github')!, 'parseSource').mockReturnValue(null);
+      command.force = false;
+      exitCode = await command.execute();
+      expect(exitCode).toBe(0);
+      expect(progress.stop).toHaveBeenCalledWith('standalone-skill: already up to date');
+      expect(installedContent()).toBe(original);
+      expect(fs.readFileSync(metadataFile, 'utf8')).toBe(metadataBefore);
+      expect(fs.copyFileSync).not.toHaveBeenCalled();
+      expect(saveSkillMetadata).not.toHaveBeenCalled();
+      expect(characterization.addSkillToLock).not.toHaveBeenCalled();
+    });
+
+    it.each(['catalog', 'catalog/nested'])(
+      'rejects selected subtree %s escaping the trusted clone root without touching external content', async (subtree) => {
+        const cloneRoot = join(fixtureRoot, 'clone');
+        const outsideRoot = join(fixtureRoot, 'external');
+        fs.mkdirSync(join(outsideRoot, 'nested'), { recursive: true });
+        fs.writeFileSync(join(outsideRoot, 'source.md'), updated);
+        fs.writeFileSync(join(outsideRoot, 'nested', 'source.md'), updated);
+        fs.symlinkSync(outsideRoot, join(cloneRoot, 'catalog'), 'dir');
+        const metadata = loadSkillMetadata(installedFile)!;
+        metadata.source = `round-trip/update-failure/${subtree}`;
+        saveSkillMetadata(installedFile, metadata);
+        metadataBefore = fs.readFileSync(metadataFile, 'utf8');
+        vi.mocked(saveSkillMetadata).mockClear();
+        vi.mocked(getProvider('github')!.clone).mockResolvedValue({
+          success: true, path: join(cloneRoot, subtree), tempRoot: cloneRoot,
+        });
+        exitCode = await command.execute();
+        expect.soft(exitCode).toBe(1);
+        expect.soft(installedContent()).toBe(original);
+        expect.soft(fs.readFileSync(metadataFile, 'utf8')).toBe(metadataBefore);
+        expect.soft(fs.readdirSync(installedDirectory).sort()).toEqual(entriesBefore);
+        expect.soft(saveSkillMetadata).not.toHaveBeenCalled();
+        expect.soft(characterization.addSkillToLock).not.toHaveBeenCalled();
+        expect.soft(fs.copyFileSync).not.toHaveBeenCalled();
+        expect.soft(vi.mocked(console.log).mock.calls.join(' ')).toContain('outside clone');
+        expect.soft(fs.existsSync(cloneRoot)).toBe(false);
+        expect.soft(fs.readdirSync(outsideRoot).sort()).toEqual(['nested', 'source.md']);
+        expect.soft(fs.readFileSync(join(outsideRoot, 'source.md'), 'utf8')).toBe(updated);
+        const nestedFile = join(outsideRoot, 'nested', 'source.md');
+        expect.soft(fs.existsSync(nestedFile) ? fs.readFileSync(nestedFile, 'utf8') : null).toBe(updated);
+        expect(findSkill('standalone-skill', [installedDirectory])).not.toBeNull();
+      },
+    );
+
+    it('rejects a clone result without a trusted temporary root before copying or cleanup', async () => {
+      const cloneRoot = join(fixtureRoot, 'clone');
+      vi.mocked(getProvider('github')!.clone).mockResolvedValue({ success: true, path: cloneRoot });
+      exitCode = await command.execute();
+      expect.soft(exitCode).toBe(1);
+      expect.soft(installedContent()).toBe(original);
+      expect.soft(fs.readFileSync(metadataFile, 'utf8')).toBe(metadataBefore);
+      expect.soft(saveSkillMetadata).not.toHaveBeenCalled();
+      expect.soft(characterization.addSkillToLock).not.toHaveBeenCalled();
+      expect.soft(fs.copyFileSync).not.toHaveBeenCalled();
+      expect.soft(progress.stop.mock.calls.join(' ')).toContain('temporary root missing');
+      expect.soft(fs.existsSync(cloneRoot)).toBe(true);
+      expect(findSkill('standalone-skill', [installedDirectory])).not.toBeNull();
+    });
+
+    it.each(['changed', 'unchanged'])(
+      'handles %s selected subtree content linked elsewhere inside the trusted clone and cleans the whole clone', async (change) => {
+        const cloneRoot = join(fixtureRoot, 'clone');
+        const subtree = join(cloneRoot, 'catalog');
+        fs.mkdirSync(subtree);
+        const content = change === 'changed' ? updated : original;
+        fs.writeFileSync(join(cloneRoot, 'content.txt'), content);
+        fs.symlinkSync('../content.txt', join(subtree, 'source.md'));
+        vi.mocked(getProvider('github')!.clone).mockResolvedValue({
+          success: true, path: subtree, tempRoot: cloneRoot,
+        });
+        vi.spyOn(getProvider('github')!, 'parseSource').mockReturnValue(null);
+        command.force = false;
+        exitCode = await command.execute();
+        expect.soft(exitCode).toBe(0);
+        expect.soft(installedContent()).toBe(content);
+        expect.soft(fs.existsSync(cloneRoot)).toBe(false);
+        expect.soft(fs.readdirSync(installedDirectory).sort()).toEqual(entriesBefore);
+        expect.soft(progress.stop).toHaveBeenCalledWith(
+          change === 'changed' ? 'Updated standalone-skill' : 'standalone-skill: already up to date',
+        );
+        expect.soft(loadSkillMetadata(installedFile)?.checksum).toBe(computeSkillChecksum(installedFile));
+        expect(findSkill('standalone-skill', [installedDirectory])).not.toBeNull();
+      },
+    );
+
+    it.each([
+      updated,
+      '---\ntags: [fixture]\n---\n\nContent without optional fields.\n',
+    ])('updates standalone content and checksum without leaving temporary siblings: %s', async (content) => {
+      fs.writeFileSync(sourceFile, content);
+      const checksum = computeSkillChecksum(sourceFile);
+      exitCode = await command.execute();
+      expect(exitCode).toBe(0);
+      expect(installedContent()).toBe(content);
+      expect(loadSkillMetadata(installedFile)).toMatchObject({
+        installedAt: '2026-01-01T00:00:00.000Z', updatedAt: expect.any(String),
+        checksum,
+      });
+      expect(characterization.addSkillToLock).toHaveBeenCalledWith('standalone-skill', expect.objectContaining({
+        path: installedFile, checksum: computeSkillChecksum(installedFile),
+      }));
+      expect(fs.readdirSync(installedDirectory).sort()).toEqual(entriesBefore);
+      expect(findSkill('standalone-skill', [installedDirectory])).not.toBeNull();
     });
   });
 });

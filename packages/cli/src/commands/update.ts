@@ -1,7 +1,7 @@
-import { existsSync, rmSync, cpSync, copyFileSync, statSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, rmSync, cpSync, copyFileSync, statSync, realpathSync, mkdtempSync, renameSync } from 'node:fs';
+import { join, relative, isAbsolute, sep, dirname, basename } from 'node:path';
 import { Command, Option } from 'clipanion';
-import { findAllSkills, findSkill, detectProvider, isLocalPath, computeSkillChecksum, addSkillToLock } from '@skillkit/core';
+import { findAllSkills, findSkill, detectProvider, isLocalPath, computeSkillChecksum, addSkillToLock, parseStandaloneSkill } from '@skillkit/core';
 import type { Skill, SkillMetadata } from '@skillkit/core';
 import { getSearchDirs, loadSkillMetadata, saveSkillMetadata, fetchGitHubActivity } from '../helpers.js';
 import { colors, spinner, warn, step } from '../onboarding/index.js';
@@ -139,7 +139,12 @@ export class UpdateCommand extends Command {
       return 'failed';
     }
 
-    return this.updateClonedSkill(skill, metadata, result.path, s);
+    if (!result.tempRoot) {
+      s.stop(colors.error(`${skill.name}: clone temporary root missing`));
+      return 'failed';
+    }
+
+    return this.updateClonedSkill(skill, metadata, result.path, result.tempRoot, s);
   }
 
   private async isGitHubSourceUnchanged(
@@ -163,43 +168,64 @@ export class UpdateCommand extends Command {
     skill: Skill,
     metadata: SkillMetadata,
     clonePath: string,
+    tempRoot: string,
     s: UpdateSpinner,
   ): UpdateStatus {
-    const sourcePath = metadata.subpath ? join(clonePath, metadata.subpath) : clonePath;
-    if (!this.isGitSourceValid(sourcePath, skill.path)) {
-      s.stop(colors.warning(`${skill.name}: no SKILL.md in source`));
-      rmSync(clonePath, { recursive: true, force: true });
-      return 'skipped';
-    }
+    try {
+      const selectedPath = metadata.subpath ? join(clonePath, metadata.subpath) : clonePath;
+      const sourcePath = this.resolveGitSourcePath(tempRoot, selectedPath);
+      if (!sourcePath || !this.isGitSourceValid(sourcePath, skill.path)) {
+        s.stop(colors.warning(`${skill.name}: no valid skill in source`));
+        return 'skipped';
+      }
 
-    const newChecksum = computeSkillChecksum(sourcePath);
-    if (!this.force && newChecksum && metadata.checksum && newChecksum === metadata.checksum) {
-      s.stop(`${skill.name}: already up to date`);
-      rmSync(clonePath, { recursive: true, force: true });
-      return 'skipped';
-    }
+      const newChecksum = computeSkillChecksum(selectedPath);
+      if (!this.force && newChecksum && metadata.checksum && newChecksum === metadata.checksum) {
+        s.stop(`${skill.name}: already up to date`);
+        return 'skipped';
+      }
 
-    this.copyGitSkill(sourcePath, skill.path);
-    rmSync(clonePath, { recursive: true, force: true });
+      this.copyGitSkill(sourcePath, skill.path);
+    } finally {
+      rmSync(tempRoot, { recursive: true, force: true });
+    }
     this.saveUpdatedMetadata(skill, metadata);
     s.stop(`Updated ${skill.name}`);
     return 'updated';
   }
 
+  private resolveGitSourcePath(tempRoot: string, sourcePath: string): string | null {
+    if (!existsSync(sourcePath)) return null;
+    const cloneRoot = realpathSync(tempRoot);
+    const resolvedSource = realpathSync(sourcePath);
+    const relativePath = relative(cloneRoot, resolvedSource);
+    if (relativePath === '..' || relativePath.startsWith(`..${sep}`) || isAbsolute(relativePath)) {
+      throw new Error('Skill source resolves outside clone directory');
+    }
+    return resolvedSource;
+  }
+
   private isGitSourceValid(sourcePath: string, installedPath: string): boolean {
     if (!existsSync(sourcePath)) return false;
     const sourceStat = statSync(sourcePath);
-    if (statSync(installedPath).isFile()) return sourceStat.isFile();
+    if (statSync(installedPath).isFile()) return sourceStat.isFile() && parseStandaloneSkill(sourcePath) !== null;
     return sourceStat.isDirectory() && existsSync(join(sourcePath, 'SKILL.md'));
   }
 
   private copyGitSkill(sourcePath: string, targetPath: string): void {
-    rmSync(targetPath, { recursive: true, force: true });
     if (statSync(sourcePath).isFile()) {
-      copyFileSync(sourcePath, targetPath);
-    } else {
-      cpSync(sourcePath, targetPath, { recursive: true, dereference: true });
+      const temporaryDirectory = mkdtempSync(join(dirname(targetPath), '.skillkit-update-'));
+      const temporaryPath = join(temporaryDirectory, basename(targetPath));
+      try {
+        copyFileSync(sourcePath, temporaryPath);
+        renameSync(temporaryPath, targetPath);
+      } finally {
+        rmSync(temporaryDirectory, { recursive: true, force: true });
+      }
+      return;
     }
+    rmSync(targetPath, { recursive: true, force: true });
+    cpSync(sourcePath, targetPath, { recursive: true, dereference: true });
   }
 
   private saveUpdatedMetadata(skill: Skill, metadata: SkillMetadata): void {

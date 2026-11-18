@@ -142,7 +142,7 @@ function createGitFixture(
   sourceCase: SourcePathCase,
   agent = 'claude-code',
 ): GitFixture {
-  const id = `${provider.type}-${sourceCase.label.replaceAll(' ', '-')}-${agent}`;
+  const id = `${provider.type}-${sourceCase.label.replaceAll(' ', '-').replaceAll('/', '-')}-${agent}`;
   const repository = join(testDirectory, 'source');
   const project = join(testDirectory, 'project');
   mkdirSync(repository, { recursive: true });
@@ -261,6 +261,26 @@ async function updateGitFixture(fixture: GitFixture): Promise<CliResult> {
   });
 }
 
+async function installStandaloneGitFixture(fixture: StandaloneGitFixture): Promise<CliResult> {
+  fixture.env.HOME = join(fixture.project, 'home');
+  mkdirSync(fixture.env.HOME, { recursive: true });
+  const result = await runCli([
+    'install', fixture.source, '--skill', 'standalone-skill', '--agent', 'claude-code',
+    '--yes', '--no-scan', '--json',
+  ], { cwd: fixture.project, env: fixture.env });
+  expect(result.exitCode, result.stdout + result.stderr).toBe(0);
+  expect(readFileSync(fixture.installedFile, 'utf8')).toBe(skillRevision('standalone-skill', 'A'));
+  return result;
+}
+
+async function expectStandaloneDiscoverable(fixture: StandaloneGitFixture): Promise<void> {
+  const result = await runCli(['list', '--json'], { cwd: fixture.project, env: fixture.env });
+  expect(result.exitCode, result.stdout + result.stderr).toBe(0);
+  expect(JSON.parse(result.stdout).skills).toContainEqual(expect.objectContaining({
+    name: 'standalone-skill', path: fixture.installedFile,
+  }));
+}
+
 function expectUpdatedRevision(directory: string, name: string, revision: string, update: CliResult): void {
   expect(update.exitCode, update.stdout + update.stderr).toBe(0);
   expect(JSON.parse(update.stdout)).toEqual({ updated: 1, skipped: 0, failed: 0 });
@@ -301,6 +321,9 @@ describe('E2E: Core CLI Commands', () => {
     describe.each(gitProviders)('$type', (provider) => {
       it.each(['', 'catalog'])('updates a nested standalone file and directory from subtree "%s"', async (subtree) => {
         const fixture = createStandaloneGitFixture(testDir, provider, subtree);
+        const cloneDirectory = join(testDir, 'clones');
+        mkdirSync(cloneDirectory);
+        fixture.env.TMPDIR = cloneDirectory;
         const install = await runCli([
           'install', fixture.source, '--all', '--agent', 'claude-code', '--yes', '--no-scan', '--json',
         ], { cwd: fixture.project, env: fixture.env });
@@ -331,7 +354,12 @@ describe('E2E: Core CLI Commands', () => {
         expect(readFileSync(join(fixture.installedDirectory, 'asset.txt'), 'utf8')).toBe(`Asset ${fixture.name} revision B.\n`);
         expect(JSON.parse(readFileSync(fixture.metadataFile, 'utf8'))).toMatchObject({
           subpath: 'skills/source-file.md', updatedAt: expect.any(String),
+          checksum: createHash('sha256').update(skillRevision('standalone-skill', 'B')).digest('hex').slice(0, 16),
         });
+        expect(readdirSync(join(fixture.project, '.claude', 'skills')).sort()).toEqual([
+          '.standalone-skill.skillkit.json', 'directory-skill', 'standalone-skill.md',
+        ]);
+        expect(readdirSync(cloneDirectory)).toEqual([]);
       });
 
       it('updates a standalone file from an upstream symlink after clone cleanup', async () => {
@@ -347,9 +375,9 @@ describe('E2E: Core CLI Commands', () => {
         expect(readFileSync(fixture.installedFile, 'utf8')).toBe(skillRevision('standalone-skill', 'A'));
         const installedBefore = standaloneObservation(fixture);
         const content = skillRevision('standalone-skill', 'B');
-        writeFileSync(join(fixture.repository, 'skills', 'symlink-content.md'), content);
+        writeFileSync(join(fixture.repository, 'skills', 'symlink-content.txt'), content);
         rmSync(fixture.sourceFile);
-        symlinkSync('symlink-content.md', fixture.sourceFile);
+        symlinkSync('symlink-content.txt', fixture.sourceFile);
         expect(lstatSync(fixture.sourceFile).isSymbolicLink()).toBe(true);
         const revisionB = gitRevision(fixture.repository, 'Replace standalone source with symlink');
         const update = await runCli(['update', 'standalone-skill', '--force'], {
@@ -378,6 +406,126 @@ describe('E2E: Core CLI Commands', () => {
         });
         expect(remainingClones).toEqual([]);
       });
+
+      it.each([
+        { label: 'missing frontmatter', content: '# Plain Markdown\n' },
+        { label: 'malformed frontmatter', content: '---\nname: [broken\n---\nBody\n' },
+      ])('skips a standalone source with $label and keeps the installed skill discoverable', async ({ label, content }) => {
+        const fixture = createStandaloneGitFixture(testDir, provider);
+        const install = await installStandaloneGitFixture(fixture);
+        const installedBefore = standaloneObservation(fixture);
+        const lockPath = join(fixture.env.HOME as string, '.skillkit', 'lock.json');
+        const lockBefore = observedFile(lockPath);
+        writeFileSync(fixture.sourceFile, content);
+        gitRevision(fixture.repository, `Standalone source with ${label}`);
+        const update = await runCli(['update', 'standalone-skill', '--force'], {
+          cwd: fixture.project, env: fixture.env,
+        });
+        const installedAfter = standaloneObservation(fixture);
+        recordRoundTrip(`${fixture.id}-${label}`, {
+          install, update, installedBefore, installedAfter, lockBefore, lockAfter: observedFile(lockPath),
+        });
+        expect.soft(update.exitCode, update.stdout + update.stderr).toBe(0);
+        expect.soft(update.stdout).toContain('Updated: 0, Skipped: 1, Failed: 0');
+        expect.soft(installedAfter).toEqual(installedBefore);
+        expect.soft(observedFile(lockPath)).toEqual(lockBefore);
+        await expectStandaloneDiscoverable(fixture);
+      });
+
+      it('accepts standalone frontmatter without optional name or description', async () => {
+        const fixture = createStandaloneGitFixture(testDir, provider);
+        await installStandaloneGitFixture(fixture);
+        const content = '---\ntags: [fixture]\n---\n\nUpdated standalone content.\n';
+        writeFileSync(fixture.sourceFile, content);
+        gitRevision(fixture.repository, 'Standalone frontmatter without optional fields');
+        const update = await runCli(['update', 'standalone-skill', '--force', '--json'], {
+          cwd: fixture.project, env: fixture.env,
+        });
+        recordRoundTrip(`${fixture.id}-optional-frontmatter`, { update, installed: standaloneObservation(fixture) });
+        expect(update.exitCode, update.stdout + update.stderr).toBe(0);
+        expect(JSON.parse(update.stdout)).toEqual({ updated: 1, skipped: 0, failed: 0 });
+        expect(readFileSync(fixture.installedFile, 'utf8')).toBe(content);
+        expect(JSON.parse(readFileSync(fixture.metadataFile, 'utf8')).checksum).toBe(
+          createHash('sha256').update(content).digest('hex').slice(0, 16),
+        );
+        await expectStandaloneDiscoverable(fixture);
+      });
+
+      it.each(['traversal', 'top-level symlink'])('rejects a standalone source outside the clone through %s', async (change) => {
+        const fixture = createStandaloneGitFixture(testDir, provider);
+        const cloneDirectory = join(testDir, 'clones');
+        mkdirSync(cloneDirectory);
+        fixture.env.TMPDIR = cloneDirectory;
+        const install = await installStandaloneGitFixture(fixture);
+        const outsidePath = join(cloneDirectory, 'outside.md');
+        writeFileSync(outsidePath, skillRevision('standalone-skill', 'outside'));
+        if (change === 'traversal') {
+          const metadata = JSON.parse(readFileSync(fixture.metadataFile, 'utf8'));
+          metadata.subpath = '../outside.md';
+          writeFileSync(fixture.metadataFile, JSON.stringify(metadata));
+        } else {
+          rmSync(fixture.sourceFile);
+          symlinkSync(outsidePath, fixture.sourceFile);
+          gitRevision(fixture.repository, 'Standalone source points outside clone');
+        }
+        const installedBefore = standaloneObservation(fixture);
+        const lockPath = join(fixture.env.HOME as string, '.skillkit', 'lock.json');
+        const lockBefore = observedFile(lockPath);
+        const update = await runCli(['update', 'standalone-skill', '--force'], {
+          cwd: fixture.project, env: fixture.env,
+        });
+        const installedAfter = standaloneObservation(fixture);
+        recordRoundTrip(`${fixture.id}-${change}`, {
+          install, update, installedBefore, installedAfter, lockBefore, lockAfter: observedFile(lockPath),
+          remainingClones: readdirSync(cloneDirectory),
+        });
+        expect.soft(update.exitCode, update.stdout + update.stderr).toBe(1);
+        expect.soft(update.stdout).toContain('outside clone');
+        expect.soft(update.stdout).toContain('Updated: 0, Skipped: 0, Failed: 1');
+        expect.soft(installedAfter).toEqual(installedBefore);
+        expect.soft(observedFile(lockPath)).toEqual(lockBefore);
+        expect.soft(readdirSync(cloneDirectory)).toEqual(['outside.md']);
+        expect.soft(readFileSync(outsidePath, 'utf8')).toBe(skillRevision('standalone-skill', 'outside'));
+        await expectStandaloneDiscoverable(fixture);
+      });
+
+      it.each(['catalog', 'catalog/nested'])(
+        'rejects selected repository subtree %s replaced by an external directory symlink', async (subtree) => {
+          const fixture = createStandaloneGitFixture(testDir, provider, subtree);
+          const cloneDirectory = join(testDir, 'clones');
+          mkdirSync(cloneDirectory);
+          fixture.env.TMPDIR = cloneDirectory;
+          const install = await installStandaloneGitFixture(fixture);
+          const installedBefore = standaloneObservation(fixture);
+          const lockPath = join(fixture.env.HOME as string, '.skillkit', 'lock.json');
+          const lockBefore = observedFile(lockPath);
+          const outsideRoot = join(testDir, 'external');
+          const outsideSubtree = join(outsideRoot, subtree.slice('catalog'.length));
+          mkdirSync(join(outsideSubtree, 'skills'), { recursive: true });
+          const outsideFile = join(outsideSubtree, 'skills', 'source-file.md');
+          writeFileSync(outsideFile, skillRevision('standalone-skill', 'outside'));
+          const outsideBefore = observedFile(outsideFile);
+          rmSync(join(fixture.repository, 'catalog'), { recursive: true });
+          symlinkSync(outsideRoot, join(fixture.repository, 'catalog'), 'dir');
+          gitRevision(fixture.repository, 'Replace selected subtree with external symlink');
+          const update = await runCli(['update', 'standalone-skill', '--force'], {
+            cwd: fixture.project, env: fixture.env,
+          });
+          recordRoundTrip(`${fixture.id}-selected-subtree-symlink`, {
+            install, update, installedBefore, installedAfter: standaloneObservation(fixture),
+            lockBefore, lockAfter: observedFile(lockPath), outsideBefore, outsideAfter: observedFile(outsideFile),
+            remainingClones: readdirSync(cloneDirectory),
+          });
+          expect.soft(update.exitCode, update.stdout + update.stderr).toBe(1);
+          expect.soft(update.stdout).toContain('outside clone');
+          expect.soft(update.stdout).toContain('Updated: 0, Skipped: 0, Failed: 1');
+          expect.soft(standaloneObservation(fixture)).toEqual(installedBefore);
+          expect.soft(observedFile(lockPath)).toEqual(lockBefore);
+          expect.soft(observedFile(outsideFile)).toEqual(outsideBefore);
+          expect.soft(readdirSync(cloneDirectory)).toEqual([]);
+          await expectStandaloneDiscoverable(fixture);
+        },
+      );
 
       it.each(['removed', 'replaced by directory'])('skips a %s standalone source without replacing installed files', async (change) => {
         const fixture = createStandaloneGitFixture(testDir, provider);
