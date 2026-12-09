@@ -132,7 +132,7 @@ describe('MiniMaxProvider', () => {
     });
   });
 
-  it.each(['MiniMax-M3', 'MiniMax-M2.7', 'custom-model'])('preserves an explicit %s request', async (model) => {
+  it.each(['MiniMax-M4', 'MiniMax-M3', 'MiniMax-M2.7', 'custom-model'])('preserves an explicit %s request', async (model) => {
     process.env.MINIMAX_BASE_URL = 'https://env.example.com/v1/';
     process.env.MINIMAX_REGION = 'cn';
     const fetchMock = vi.fn(async (_input: string, _init?: RequestInit) => new Response(
@@ -219,6 +219,6 @@ describe('MiniMax factory integration', () => {
 
   it('exposes MiniMax env vars and models', () => {
     expect(getProviderEnvVars().minimax).toEqual(['MINIMAX_API_KEY']);
-    expect(getProviderModels('minimax')).toEqual(['MiniMax-M3.1-Flash', 'MiniMax-M3']);
+    expect(getProviderModels('minimax')).toEqual(['MiniMax-M3.1-Flash', 'MiniMax-M3', 'MiniMax-M4']);
   });
 });
