@@ -118,16 +118,17 @@ export function getAdapterCount(): number {
 }
 
 export async function detectAgent(): Promise<AgentType> {
+  const antigravity = adapters.antigravity as AntigravityAdapter;
   const checkOrder: AgentType[] = [
     'claude-code',
     'cursor',
     'codex',
     'gemini-cli',
     'opencode',
-    'antigravity',
     'amp',
     'openclaw',
     'clawdbot',
+    'antigravity',
     'droid',
     'github-copilot',
     'goose',
@@ -168,8 +169,13 @@ export async function detectAgent(): Promise<AgentType> {
   ];
 
   for (const type of checkOrder) {
+    // Prefer Antigravity-specific markers before broad ~/.gemini Gemini CLI detection,
+    // without preempting claude-code, cursor, or codex.
+    if (type === 'gemini-cli' && await antigravity.hasSpecificMarker()) {
+      return 'antigravity';
+    }
     const adapter = adapters[type];
-    if (await adapter.isDetected()) {
+    if (adapter && await adapter.isDetected()) {
       return type;
     }
   }

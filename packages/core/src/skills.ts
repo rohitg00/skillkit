@@ -11,6 +11,8 @@ export const SKILL_DISCOVERY_PATHS = [
   'agents',
   '.agents/skills',
   '.agent/skills',
+  '_agents/skills',
+  '_agent/skills',
   '.aider/skills',
   '.amazonq/skills',
   '.amp/skills',

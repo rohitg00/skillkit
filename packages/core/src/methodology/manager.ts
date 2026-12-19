@@ -513,7 +513,7 @@ export class MethodologyManager {
       codex: '.codex/skills',
       'gemini-cli': '.gemini/skills',
       opencode: '.opencode/skills',
-      antigravity: '.antigravity/skills',
+      antigravity: '.agents/skills',
       amp: '.amp/skills',
       clawdbot: '.clawdbot/skills',
       droid: '.factory/skills',
@@ -541,6 +541,28 @@ export class MethodologyManager {
     const skillName = skillId.split('/')[1];
     let filename: string;
 
+    // Antigravity requires <skill>/SKILL.md bundles. Tag managed files so future syncs
+    // update them while leaving user-authored skills untouched.
+    if (agent === 'antigravity') {
+      const managedMarker = '<!-- skillkit-managed: methodology -->';
+      const skillDir = join(skillsDir, skillName);
+      if (!existsSync(skillDir)) {
+        mkdirSync(skillDir, { recursive: true });
+      }
+      const targetPath = join(skillDir, 'SKILL.md');
+      if (existsSync(targetPath)) {
+        const existing = readFileSync(targetPath, 'utf-8');
+        if (!existing.includes(managedMarker)) {
+          return;
+        }
+      }
+      const managedContent = content.includes(managedMarker)
+        ? content
+        : `${content.trimEnd()}\n\n${managedMarker}\n`;
+      writeFileSync(targetPath, managedContent, 'utf-8');
+      return;
+    }
+
     if (agent === 'cursor') {
       filename = `${skillName}.mdc`;
     } else if (agent === 'github-copilot' || agent === 'windsurf') {
@@ -561,6 +583,8 @@ export class MethodologyManager {
       ['codex', '.codex'],
       ['gemini-cli', '.gemini'],
       ['opencode', '.opencode'],
+      ['antigravity', '.agents'],
+      ['antigravity', '.agent'],
       ['antigravity', '.antigravity'],
       ['amp', '.amp'],
       ['clawdbot', '.clawdbot'],
@@ -575,7 +599,7 @@ export class MethodologyManager {
     ];
 
     for (const [agent, dir] of agentDirs) {
-      if (existsSync(join(this.projectPath, dir))) {
+      if (existsSync(join(this.projectPath, dir)) && !agents.includes(agent)) {
         agents.push(agent);
       }
     }

@@ -97,8 +97,10 @@ export const AGENT_CONFIG: Record<AgentType, AgentDirectoryConfig> = {
 
   // Antigravity
   antigravity: {
-    skillsDir: '.antigravity/skills',
+    skillsDir: '.agents/skills',
     configFile: 'AGENTS.md',
+    altSkillsDirs: ['.agent/skills', '_agents/skills', '_agent/skills', '.antigravity/skills'],
+    globalSkillsDir: '~/.gemini/config/skills',
     configFormat: 'xml',
     usesFrontmatter: true,
     supportsAutoDiscovery: true,
