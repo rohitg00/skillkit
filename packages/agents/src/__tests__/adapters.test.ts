@@ -179,4 +179,19 @@ describe('Agent Adapters', () => {
       expect(names).not.toContain('internal-id');
     });
   });
+
+  describe('AntigravityAdapter', () => {
+    it('should use official Antigravity paths from AGENT_CONFIG', () => {
+      const adapter = getAdapter('antigravity');
+      const config = AGENT_CONFIG.antigravity;
+
+      expect(adapter.skillsDir).toBe('.agents/skills');
+      expect(adapter.configFile).toBe('AGENTS.md');
+      expect(config.globalSkillsDir).toBe('~/.gemini/config/skills');
+      expect(config.altConfigFiles).toContain('GEMINI.md');
+      expect(config.altSkillsDirs).toEqual(
+        expect.arrayContaining(['.agent/skills', '_agents/skills', '_agent/skills'])
+      );
+    });
+  });
 });

@@ -75,9 +75,12 @@ ${s.description}
   }
 
   async isDetected(): Promise<boolean> {
-    const agDir = join(process.cwd(), '.antigravity');
-    const globalAg = join(homedir(), '.antigravity');
+    const projectDirs = ['.agents', '.agent'].map(d => join(process.cwd(), d));
+    const globalDirs = [
+      join(homedir(), '.gemini', 'antigravity'),
+      join(homedir(), '.gemini', 'antigravity-cli'),
+    ];
 
-    return existsSync(agDir) || existsSync(globalAg);
+    return [...projectDirs, ...globalDirs].some(p => existsSync(p));
   }
 }

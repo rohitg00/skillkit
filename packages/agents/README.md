@@ -20,7 +20,7 @@ npm install @skillkit/agents
 | Codex | SKILL.md | `.codex/skills/` | `~/.codex/skills/` |
 | Gemini CLI | SKILL.md | `.gemini/skills/` | `~/.gemini/skills/` |
 | OpenCode | SKILL.md | `.opencode/skills/` | `~/.config/opencode/skills/` |
-| Antigravity | SKILL.md | `.antigravity/skills/` | - |
+| Antigravity | SKILL.md | `.agents/skills/` | `~/.gemini/config/skills/` |
 | Amp | SKILL.md | `.amp/skills/` | - |
 | Clawdbot | SKILL.md | `.clawdbot/skills/` | - |
 | OpenClaw | SKILL.md | `.openclaw/skills/` | `~/.openclaw/workspace/skills/` |
