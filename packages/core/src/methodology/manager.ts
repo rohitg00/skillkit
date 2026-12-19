@@ -541,6 +541,20 @@ export class MethodologyManager {
     const skillName = skillId.split('/')[1];
     let filename: string;
 
+    // Antigravity requires <skill>/SKILL.md bundles; avoid clobbering existing user files.
+    if (agent === 'antigravity') {
+      const skillDir = join(skillsDir, skillName);
+      if (!existsSync(skillDir)) {
+        mkdirSync(skillDir, { recursive: true });
+      }
+      const targetPath = join(skillDir, 'SKILL.md');
+      if (existsSync(targetPath)) {
+        return;
+      }
+      writeFileSync(targetPath, content, 'utf-8');
+      return;
+    }
+
     if (agent === 'cursor') {
       filename = `${skillName}.mdc`;
     } else if (agent === 'github-copilot' || agent === 'windsurf') {
@@ -562,6 +576,8 @@ export class MethodologyManager {
       ['gemini-cli', '.gemini'],
       ['opencode', '.opencode'],
       ['antigravity', '.agents'],
+      ['antigravity', '.agent'],
+      ['antigravity', '.antigravity'],
       ['amp', '.amp'],
       ['clawdbot', '.clawdbot'],
       ['droid', '.factory'],
@@ -575,7 +591,7 @@ export class MethodologyManager {
     ];
 
     for (const [agent, dir] of agentDirs) {
-      if (existsSync(join(this.projectPath, dir))) {
+      if (existsSync(join(this.projectPath, dir)) && !agents.includes(agent)) {
         agents.push(agent);
       }
     }

@@ -74,13 +74,23 @@ ${s.description}
     return `skillkit read ${skillName}`;
   }
 
-  async isDetected(): Promise<boolean> {
-    const projectDirs = ['.agents', '.agent'].map(d => join(process.cwd(), d));
-    const globalDirs = [
+  async hasSpecificMarker(): Promise<boolean> {
+    const specificDirs = [
+      join(process.cwd(), '.antigravity'),
+      join(homedir(), '.antigravity'),
       join(homedir(), '.gemini', 'antigravity'),
       join(homedir(), '.gemini', 'antigravity-cli'),
     ];
 
-    return [...projectDirs, ...globalDirs].some(p => existsSync(p));
+    return specificDirs.some(p => existsSync(p));
+  }
+
+  async isDetected(): Promise<boolean> {
+    if (await this.hasSpecificMarker()) {
+      return true;
+    }
+
+    const projectDirs = ['.agents', '.agent'].map(d => join(process.cwd(), d));
+    return projectDirs.some(p => existsSync(p));
   }
 }

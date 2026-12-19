@@ -184,7 +184,7 @@ export function handleListCategories(skills: SkillEntry[]) {
 const AGENT_DIR_MAP: Record<string, string[]> = {
   'claude-code': ['.claude/skills'], 'cursor': ['.cursor/skills'], 'codex': ['.codex/skills'],
   'gemini-cli': ['.gemini/skills'], 'opencode': ['.opencode/skills', '.config/opencode/skills'],
-  'antigravity': ['.agents/skills', '.agent/skills'], 'amp': ['.amp/skills'], 'clawdbot': ['.clawdbot/skills'],
+  'antigravity': ['.agents/skills', '.agent/skills', '_agents/skills', '_agent/skills', '.antigravity/skills', '.gemini/config/skills'], 'amp': ['.amp/skills'], 'clawdbot': ['.clawdbot/skills'],
   'hermes': ['.hermes/skills'],
   'openclaw': ['.openclaw/skills', '.openclaw/workspace/skills', 'skills'], 'github-copilot': ['.github/skills'], 'goose': ['.goose/skills'],
   'kilo': ['.kilocode/skills'], 'kiro-cli': ['.kiro/skills'], 'roo': ['.roo/skills'],
@@ -231,6 +231,11 @@ export function getLocalSkillDirs(agentFilter?: string): string[] {
           dirs.push(full);
         }
       }
+    }
+  } else {
+    const globalAntigravity = join(home, '.gemini', 'config', 'skills');
+    if (existsSync(globalAntigravity) && !dirs.includes(globalAntigravity)) {
+      dirs.push(globalAntigravity);
     }
   }
 

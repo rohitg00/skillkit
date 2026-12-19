@@ -118,16 +118,22 @@ export function getAdapterCount(): number {
 }
 
 export async function detectAgent(): Promise<AgentType> {
+  // Prefer Antigravity-specific markers before Gemini CLI (~/.gemini) and shared .agent/.agents dirs.
+  const antigravity = adapters.antigravity as AntigravityAdapter;
+  if (await antigravity.hasSpecificMarker()) {
+    return 'antigravity';
+  }
+
   const checkOrder: AgentType[] = [
     'claude-code',
     'cursor',
     'codex',
     'gemini-cli',
     'opencode',
-    'antigravity',
     'amp',
     'openclaw',
     'clawdbot',
+    'antigravity',
     'droid',
     'github-copilot',
     'goose',

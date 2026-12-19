@@ -188,9 +188,9 @@ describe('Agent Adapters', () => {
       expect(adapter.skillsDir).toBe('.agents/skills');
       expect(adapter.configFile).toBe('AGENTS.md');
       expect(config.globalSkillsDir).toBe('~/.gemini/config/skills');
-      expect(config.altConfigFiles).toContain('GEMINI.md');
+      expect(config.altConfigFiles).toBeUndefined();
       expect(config.altSkillsDirs).toEqual(
-        expect.arrayContaining(['.agent/skills', '_agents/skills', '_agent/skills'])
+        expect.arrayContaining(['.agent/skills', '_agents/skills', '_agent/skills', '.antigravity/skills'])
       );
     });
   });

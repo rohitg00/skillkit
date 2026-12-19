@@ -97,26 +97,44 @@ export function saveConfig(config: SkillkitConfig, global = false): void {
 
 export function getSearchDirs(adapter: AgentAdapterInfo): string[] {
   const dirs: string[] = [];
+  const addDir = (dir: string) => {
+    if (!dirs.includes(dir)) {
+      dirs.push(dir);
+    }
+  };
 
-  dirs.push(join(process.cwd(), adapter.skillsDir));
-  dirs.push(join(process.cwd(), '.agent', 'skills'));
+  const agentConfig = AGENT_CONFIG[adapter.type];
+  addDir(join(process.cwd(), adapter.skillsDir));
+  addDir(join(process.cwd(), '.agent', 'skills'));
+  for (const altDir of agentConfig?.altSkillsDirs ?? []) {
+    addDir(
+      altDir.startsWith('~/')
+        ? join(homedir(), altDir.slice(2))
+        : join(process.cwd(), altDir)
+    );
+  }
 
-  const globalDir = AGENT_CONFIG[adapter.type]?.globalSkillsDir;
+  const globalDir = agentConfig?.globalSkillsDir;
   if (globalDir) {
     const resolved = globalDir.startsWith('~/')
       ? join(homedir(), globalDir.slice(2))
       : globalDir;
-    dirs.push(resolved);
-  } else {
-    dirs.push(join(homedir(), adapter.skillsDir));
+    addDir(resolved);
   }
-  dirs.push(join(homedir(), '.agent', 'skills'));
+  addDir(join(homedir(), adapter.skillsDir));
+  addDir(join(homedir(), '.agent', 'skills'));
 
   return dirs;
 }
 
 export function getInstallDir(adapter: AgentAdapterInfo, global = false): string {
   if (global) {
+    const globalDir = AGENT_CONFIG[adapter.type]?.globalSkillsDir;
+    if (globalDir) {
+      return globalDir.startsWith('~/')
+        ? join(homedir(), globalDir.slice(2))
+        : globalDir;
+    }
     return join(homedir(), adapter.skillsDir);
   }
 
