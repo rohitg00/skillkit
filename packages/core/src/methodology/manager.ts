@@ -541,17 +541,25 @@ export class MethodologyManager {
     const skillName = skillId.split('/')[1];
     let filename: string;
 
-    // Antigravity requires <skill>/SKILL.md bundles; avoid clobbering existing user files.
+    // Antigravity requires <skill>/SKILL.md bundles. Tag managed files so future syncs
+    // update them while leaving user-authored skills untouched.
     if (agent === 'antigravity') {
+      const managedMarker = '<!-- skillkit-managed: methodology -->';
       const skillDir = join(skillsDir, skillName);
       if (!existsSync(skillDir)) {
         mkdirSync(skillDir, { recursive: true });
       }
       const targetPath = join(skillDir, 'SKILL.md');
       if (existsSync(targetPath)) {
-        return;
+        const existing = readFileSync(targetPath, 'utf-8');
+        if (!existing.includes(managedMarker)) {
+          return;
+        }
       }
-      writeFileSync(targetPath, content, 'utf-8');
+      const managedContent = content.includes(managedMarker)
+        ? content
+        : `${content.trimEnd()}\n\n${managedMarker}\n`;
+      writeFileSync(targetPath, managedContent, 'utf-8');
       return;
     }
 
